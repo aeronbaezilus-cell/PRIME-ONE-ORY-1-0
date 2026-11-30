@@ -11,7 +11,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['windows-app-icon.png', 'icon.svg', 'sw-media.js'],
+        includeAssets: ['windows-app-icon.png', 'android-app-icon.png', 'android-app-cover.png', 'icon.svg', 'sw-media.js'],
         manifest: {
           id: '/',
           name: 'Prime One - Music Player',

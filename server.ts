@@ -425,10 +425,7 @@ async function startServer() {
     '.idea',
   ]);
 
-  const EXCLUDED_PATH_PREFIXES = ['public/assets', 'android-config', 'release'];
-  const EXCLUDED_ZIP_FILES = new Set([
-    '.github/workflows/build-android-apk.yml',
-    'capacitor.config.json',
+  const SHARED_EXCLUDED_FILES = new Set([
     'firestore.rules',
     'eslint.config.js',
     'firestore.rules.test.ts',
@@ -443,16 +440,37 @@ async function startServer() {
     'public/pwa-maskable-512x512.png',
   ]);
 
-  function shouldIncludeZipFile(relPosixPath: string): boolean {
+  function shouldExcludePrefix(relPosixPath: string, target: 'windows' | 'android'): boolean {
+    const prefixes =
+      target === 'android'
+        ? ['public/assets', 'electron', 'release']
+        : ['public/assets', 'android-config', 'release'];
+    return prefixes.some((prefix) => relPosixPath === prefix || relPosixPath.startsWith(`${prefix}/`));
+  }
+
+  function shouldIncludeZipFile(relPosixPath: string, target: 'windows' | 'android'): boolean {
     if (!relPosixPath) return false;
-    for (const prefix of EXCLUDED_PATH_PREFIXES) {
-      if (relPosixPath === prefix || relPosixPath.startsWith(`${prefix}/`)) {
+    if (shouldExcludePrefix(relPosixPath, target)) return false;
+    if (SHARED_EXCLUDED_FILES.has(relPosixPath)) return false;
+
+    if (target === 'windows') {
+      if (
+        relPosixPath === '.github/workflows/build-android-apk.yml' ||
+        relPosixPath === 'capacitor.config.json' ||
+        relPosixPath === 'public/android-app-icon.png' ||
+        relPosixPath === 'public/android-app-cover.png'
+      ) {
+        return false;
+      }
+    } else {
+      if (
+        relPosixPath === '.github/workflows/build-windows-app.yml' ||
+        relPosixPath === 'public/windows-app-icon.png'
+      ) {
         return false;
       }
     }
-    if (EXCLUDED_ZIP_FILES.has(relPosixPath)) {
-      return false;
-    }
+
     const baseName = path.posix.basename(relPosixPath);
     if (
       baseName === '.DS_Store' ||
@@ -462,9 +480,16 @@ async function startServer() {
     ) {
       return false;
     }
-    if (relPosixPath === 'public/windows-app-icon.png') {
+
+    if (
+      (target === 'windows' && relPosixPath === 'public/windows-app-icon.png') ||
+      (target === 'android' &&
+        (relPosixPath === 'public/android-app-icon.png' ||
+          relPosixPath === 'public/android-app-cover.png'))
+    ) {
       return true;
     }
+
     if (relPosixPath.startsWith('public/') && /\.(png|jpe?g|webp|gif|bmp)$/i.test(baseName)) {
       return false;
     }
@@ -474,19 +499,22 @@ async function startServer() {
     return true;
   }
 
-  function addDirectoryToZip(zip: JSZip, rootDir: string, currentDir: string) {
+  function addDirectoryToZip(
+    zip: JSZip,
+    rootDir: string,
+    currentDir: string,
+    target: 'windows' | 'android'
+  ) {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = path.join(currentDir, entry.name);
       const relPosix = path.relative(rootDir, fullPath).split(path.sep).join('/');
       if (entry.isDirectory()) {
         if (EXCLUDED_DIRS.has(entry.name)) continue;
-        if (EXCLUDED_PATH_PREFIXES.some((p) => relPosix === p || relPosix.startsWith(`${p}/`))) {
-          continue;
-        }
-        addDirectoryToZip(zip, rootDir, fullPath);
+        if (shouldExcludePrefix(relPosix, target)) continue;
+        addDirectoryToZip(zip, rootDir, fullPath, target);
       } else if (entry.isFile()) {
-        if (!shouldIncludeZipFile(relPosix)) continue;
+        if (!shouldIncludeZipFile(relPosix, target)) continue;
         const data = fs.readFileSync(fullPath);
         zip.file(relPosix, data, {
           createFolders: false,
@@ -496,14 +524,14 @@ async function startServer() {
     }
   }
 
-  app.get('/api/export/github-zip', (_req: Request, res: Response) => {
+  function streamGitHubZip(res: Response, target: 'windows' | 'android', filename: string) {
     try {
       const projectRoot = process.cwd();
       const zip = new JSZip();
-      addDirectoryToZip(zip, projectRoot, projectRoot);
+      addDirectoryToZip(zip, projectRoot, projectRoot, target);
 
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="Prime-One-GitHub-App.zip"');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.setHeader('Cache-Control', 'no-store');
 
       zip
@@ -515,7 +543,7 @@ async function startServer() {
           compressionOptions: { level: 6 },
         })
         .on('error', (streamErr) => {
-          console.error('[export/github-zip] stream error:', streamErr);
+          console.error(`[export/${target}-zip] stream error:`, streamErr);
           if (!res.headersSent) {
             res.status(500).json({ error: 'Failed to generate GitHub ZIP stream.' });
           } else {
@@ -524,11 +552,19 @@ async function startServer() {
         })
         .pipe(res);
     } catch (err) {
-      console.error('[export/github-zip] error:', err);
+      console.error(`[export/${target}-zip] error:`, err);
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to package repository ZIP.',
       });
     }
+  }
+
+  app.get('/api/export/github-zip', (_req: Request, res: Response) => {
+    streamGitHubZip(res, 'windows', 'Prime-One-GitHub-App.zip');
+  });
+
+  app.get('/api/export/android-github-zip', (_req: Request, res: Response) => {
+    streamGitHubZip(res, 'android', 'Prime-One-Android-GitHub.zip');
   });
 
   app.get('/api/export/workflow', (_req: Request, res: Response) => {

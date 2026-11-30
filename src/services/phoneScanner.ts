@@ -62,15 +62,53 @@ export function parseFilenameFallback(name: string): { title: string; artist: st
   };
 }
 
+const INTERNAL_ROOT_ALIASES = new Set([
+  '0',
+  'primary',
+  'emulated',
+  'sdcard',
+  'internal storage',
+  'internal_storage',
+  'phone',
+  'storage',
+]);
+
+const SKIPPED_SCAN_DIRS = new Set([
+  'android',
+  'lost.dir',
+  '.thumbnails',
+  '.trash',
+  '.cache',
+  'cache',
+  'temp',
+  '.git',
+  'node_modules',
+]);
+
+export function normalizeInternalFolderPath(rawSegments: string[]): string {
+  const cleaned = rawSegments
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.startsWith('.'));
+
+  while (cleaned.length > 0 && INTERNAL_ROOT_ALIASES.has(cleaned[0].toLowerCase())) {
+    cleaned.shift();
+  }
+
+  return cleaned.length > 0 ? `Internal Storage/${cleaned.join('/')}` : 'Internal Storage/Music';
+}
+
 export function deriveFolderMetadata(
   file: File,
   explicitFolderPath?: string
 ): { folderPath: string; albumGuess: string } {
   if (explicitFolderPath) {
     const segs = explicitFolderPath.split('/').filter(Boolean);
+    const normalized =
+      segs[0] === 'Internal Storage' ? explicitFolderPath : normalizeInternalFolderPath(segs);
+    const normSegs = normalized.split('/').filter(Boolean);
     return {
-      folderPath: explicitFolderPath,
-      albumGuess: segs[segs.length - 1] || 'My Phone Music',
+      folderPath: normalized,
+      albumGuess: normSegs[normSegs.length - 1] || 'My Phone Music',
     };
   }
 
@@ -78,8 +116,9 @@ export function deriveFolderMetadata(
   if (rel && rel.includes('/')) {
     const segments = rel.split('/').filter(Boolean);
     segments.pop(); // remove filename
-    const cleanFolder = `Internal Storage/${segments.join('/')}`;
-    const lastFolder = segments[segments.length - 1] || 'My Phone Music';
+    const cleanFolder = normalizeInternalFolderPath(segments);
+    const cleanSegs = cleanFolder.split('/').filter(Boolean);
+    const lastFolder = cleanSegs[cleanSegs.length - 1] || 'My Phone Music';
     return { folderPath: cleanFolder, albumGuess: lastFolder };
   }
 
@@ -145,11 +184,26 @@ async function extractWaveformFast(
 
 export async function collectAudioFilesFromDirectoryHandle(
   dirHandle: FileSystemDirectoryHandle,
-  parentPath = `Internal Storage/${dirHandle.name}`,
-  maxDepth = 7
+  parentPath?: string,
+  maxDepth = 12,
+  onFolderDiscovered?: (folderPath: string) => void
 ): Promise<ScannedAudioCandidate[]> {
   const results: ScannedAudioCandidate[] = [];
   if (maxDepth <= 0) return results;
+
+  const baseSegments = parentPath
+    ? parentPath.split('/').filter(Boolean)
+    : dirHandle.name
+    ? [dirHandle.name]
+    : ['Music'];
+
+  const isExplicitRoot = !parentPath && INTERNAL_ROOT_ALIASES.has((dirHandle.name || '').toLowerCase());
+  const currentFolderPath = isExplicitRoot
+    ? 'Internal Storage'
+    : normalizeInternalFolderPath(baseSegments);
+
+  let hasAudioInCurrentDir = false;
+  const subDirPromises: Promise<ScannedAudioCandidate[]>[] = [];
 
   const iterable = (dirHandle as unknown as { values(): AsyncIterable<FileSystemHandle> }).values();
   try {
@@ -159,19 +213,39 @@ export async function collectAudioFilesFromDirectoryHandle(
         try {
           const file = await (entry as FileSystemFileHandle).getFile();
           if (isAudioFile(file)) {
-            results.push({ file, folderPath: parentPath });
+            const folderPath =
+              currentFolderPath === 'Internal Storage'
+                ? 'Internal Storage/Root'
+                : currentFolderPath;
+            if (!hasAudioInCurrentDir) {
+              hasAudioInCurrentDir = true;
+              onFolderDiscovered?.(folderPath);
+            }
+            results.push({ file, folderPath });
           }
         } catch {
           // Ignore unreadable individual file
         }
       } else if (entry.kind === 'directory') {
-        const sub = await collectAudioFilesFromDirectoryHandle(
-          entry as FileSystemDirectoryHandle,
-          `${parentPath}/${entry.name}`,
-          maxDepth - 1
+        if (SKIPPED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+        const nextParent =
+          currentFolderPath === 'Internal Storage'
+            ? `Internal Storage/${entry.name}`
+            : `${currentFolderPath}/${entry.name}`;
+        subDirPromises.push(
+          collectAudioFilesFromDirectoryHandle(
+            entry as FileSystemDirectoryHandle,
+            nextParent,
+            maxDepth - 1,
+            onFolderDiscovered
+          )
         );
-        results.push(...sub);
       }
+    }
+
+    for (const p of subDirPromises) {
+      const sub = await p;
+      if (sub.length > 0) results.push(...sub);
     }
   } catch (err) {
     console.warn('Directory walk warning:', err);
@@ -202,10 +276,22 @@ export async function verifyDirectoryReadPermission(
 export async function pickAndSavePhoneFolder(): Promise<ScanDirectoryRecord | null> {
   if (!canUseDirectoryPicker()) return null;
   const picker = (window as unknown as {
-    showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+    showDirectoryPicker: (opts?: {
+      id?: string;
+      mode?: 'read' | 'readwrite';
+      startIn?: string;
+    }) => Promise<FileSystemDirectoryHandle>;
   }).showDirectoryPicker;
 
-  const handle = await picker({ mode: 'read' });
+  let handle: FileSystemDirectoryHandle;
+  try {
+    handle = await picker({ id: 'prime-one-phone-storage', mode: 'read', startIn: 'music' });
+  } catch (firstErr) {
+    const msg = firstErr instanceof Error ? firstErr.message : '';
+    if (/abort|cancel/i.test(msg)) throw firstErr;
+    handle = await picker({ mode: 'read' });
+  }
+
   const existing = await getAllScanDirectoriesFromDB();
   for (const item of existing) {
     try {
@@ -219,7 +305,9 @@ export async function pickAndSavePhoneFolder(): Promise<ScanDirectoryRecord | nu
 
   const record: ScanDirectoryRecord = {
     id: `dir-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: handle.name || 'Phone Music',
+    name: INTERNAL_ROOT_ALIASES.has((handle.name || '').toLowerCase())
+      ? 'Internal Storage'
+      : handle.name || 'Phone Music',
     handle,
     addedAt: Date.now(),
   };
@@ -251,13 +339,15 @@ export async function processScannedAudioFiles(
   options: {
     autoExtractArt?: boolean;
     onProgress?: (done: number, total: number, currentName: string) => void;
+    onTrackAdded?: (track: Track) => void;
+    onTrackUpdated?: (track: Track) => void;
   } = {}
 ): Promise<{
   added: Track[];
   updated: Track[];
   skippedCount: number;
 }> {
-  const { autoExtractArt = true, onProgress } = options;
+  const { autoExtractArt = true, onProgress, onTrackAdded, onTrackUpdated } = options;
   const audioCandidates = candidates.filter((c) => isAudioFile(c.file));
 
   const existingBySizeAndName = new Map<string, Track>();
@@ -302,24 +392,33 @@ export async function processScannedAudioFiles(
         existingBySizeAndFolder.get(`${file.size}::${file.name.toLowerCase()}`);
 
       if (match) {
-        // Heal missing or broken blob: cover art on existing duplicates instead of duplicating!
-        if (autoExtractArt && isBrokenOrMissingCover(match.coverUrl)) {
-          const meta = await extractAudioMetadataAndArt(file, match.title, match.artist, {
-            fallbackProcedural: true,
-          });
+        // Sync internal folderPath if previously imported under generic root, or heal missing cover art
+        const needsFolderUpdate =
+          folderPath &&
+          match.folderPath !== folderPath &&
+          (!match.folderPath || match.folderPath === 'Internal Storage/Music');
+        if ((autoExtractArt && isBrokenOrMissingCover(match.coverUrl)) || needsFolderUpdate) {
+          const meta =
+            autoExtractArt && isBrokenOrMissingCover(match.coverUrl)
+              ? await extractAudioMetadataAndArt(file, match.title, match.artist, {
+                  fallbackProcedural: true,
+                })
+              : null;
           const healed: Track = {
             ...match,
-            title: meta.title || match.title,
-            artist: meta.artist || match.artist,
-            album: meta.album || match.album,
-            year: meta.year || match.year,
-            genre: meta.genre || match.genre,
-            trackNumber: meta.trackNumber || match.trackNumber,
-            coverUrl: meta.coverUrl || match.coverUrl,
+            title: meta?.title || match.title,
+            artist: meta?.artist || match.artist,
+            album: meta?.album || match.album,
+            year: meta?.year || match.year,
+            genre: meta?.genre || match.genre,
+            trackNumber: meta?.trackNumber || match.trackNumber,
+            coverUrl: meta?.coverUrl || match.coverUrl,
+            folderPath: needsFolderUpdate ? folderPath : match.folderPath,
             fileBlob: match.fileBlob || file,
           };
           await saveLocalTrackToDB(healed);
           updated.push(healed);
+          onTrackUpdated?.(healed);
         } else {
           skippedCount++;
         }
@@ -363,6 +462,7 @@ export async function processScannedAudioFiles(
 
       await saveLocalTrackToDB(track);
       added.push(track);
+      onTrackAdded?.(track);
 
       // Register in maps in case same folder scan encounters same file twice
       existingBySizeAndFolder.set(`${file.size}::${file.name.toLowerCase()}`, track);
@@ -378,12 +478,18 @@ export async function processScannedAudioFiles(
 
 /**
  * Automatically scans previously linked phone folders stored in IndexedDB.
+ * When `silentOnly` is true (e.g. automatic background scan on startup/focus),
+ * only directories that ALREADY have granted permission are scanned without interrupting the user.
  */
 export async function runSavedFoldersScan(
   existingTracks: Track[],
   options: {
     autoExtractArt?: boolean;
+    silentOnly?: boolean;
     onProgress?: (msg: string) => void;
+    onFolderDiscovered?: (folderPath: string) => void;
+    onTrackAdded?: (track: Track) => void;
+    onTrackUpdated?: (track: Track) => void;
   } = {}
 ): Promise<{
   hasLinkedFolders: boolean;
@@ -407,10 +513,15 @@ export async function runSavedFoldersScan(
   const scannedNames: string[] = [];
 
   for (const rec of savedDirs) {
-    const ok = await verifyDirectoryReadPermission(rec.handle, true);
+    const ok = await verifyDirectoryReadPermission(rec.handle, !options.silentOnly);
     if (!ok) continue;
-    options.onProgress?.(`Scanning "${rec.name}"...`);
-    const found = await collectAudioFilesFromDirectoryHandle(rec.handle);
+    options.onProgress?.(`Auto-scanning "${rec.name}"...`);
+    const found = await collectAudioFilesFromDirectoryHandle(
+      rec.handle,
+      undefined,
+      12,
+      options.onFolderDiscovered
+    );
     allCandidates.push(...found);
     scannedNames.push(rec.name);
   }
@@ -430,6 +541,8 @@ export async function runSavedFoldersScan(
     onProgress: (done, total, name) => {
       options.onProgress?.(`Scanning (${done}/${total}): ${name}`);
     },
+    onTrackAdded: options.onTrackAdded,
+    onTrackUpdated: options.onTrackUpdated,
   });
 
   return {

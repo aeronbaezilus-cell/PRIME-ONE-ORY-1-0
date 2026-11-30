@@ -1,7 +1,9 @@
 // Background media notification action handler for Prime One PWA
 self.addEventListener('notificationclick', function (event) {
   const action = event.action || 'focus';
-  event.notification.close();
+  if (action === 'close' || action === 'focus' || action === '') {
+    event.notification.close();
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clientList) {
@@ -14,7 +16,7 @@ self.addEventListener('notificationclick', function (event) {
           return;
         }
       }
-      if (self.clients.openWindow) {
+      if (self.clients.openWindow && action !== 'close') {
         return self.clients.openWindow('/');
       }
     })

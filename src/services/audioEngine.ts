@@ -42,6 +42,7 @@ class AudioEngine {
   private onExternalPauseCallback: (() => void) | null = null;
   private onExternalPlayCallback: (() => void) | null = null;
   private onAudioOutputDisconnected: (() => void) | null = null;
+  private onStopSessionCallback: (() => void) | null = null;
   private lastAudioDeviceCount: number | null = null;
 
   constructor() {
@@ -280,6 +281,7 @@ class AudioEngine {
     onNext?: () => void;
     onPlayState?: (playing: boolean) => void;
     onHeadsetDisconnect?: () => void;
+    onStop?: () => void;
   }): void {
     if (callbacks.onEnded) this.onTrackEndedCallback = callbacks.onEnded;
     if (callbacks.onPrev) this.onPrevCallback = callbacks.onPrev;
@@ -290,6 +292,9 @@ class AudioEngine {
     }
     if (callbacks.onHeadsetDisconnect) {
       this.onAudioOutputDisconnected = callbacks.onHeadsetDisconnect;
+    }
+    if (callbacks.onStop) {
+      this.onStopSessionCallback = callbacks.onStop;
     }
   }
 
@@ -312,11 +317,11 @@ class AudioEngine {
             { src: track.coverUrl, sizes: '256x256', type: 'image/jpeg' },
             { src: track.coverUrl, sizes: '512x512', type: 'image/jpeg' },
           ]
-        : [{ src: './windows-app-icon.png', sizes: '512x512', type: 'image/png' }];
+        : [{ src: './android-app-icon.png', sizes: '512x512', type: 'image/png' }];
 
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
-        artist: track.artist,
+        artist: track.artist || '<unknown>',
         album: track.album || 'Prime One',
         artwork,
       });
@@ -329,6 +334,11 @@ class AudioEngine {
 
       navigator.mediaSession.setActionHandler('pause', () => {
         this.pause();
+      });
+
+      navigator.mediaSession.setActionHandler('stop', () => {
+        this.pause();
+        if (this.onStopSessionCallback) this.onStopSessionCallback();
       });
 
       navigator.mediaSession.setActionHandler('previoustrack', () => {

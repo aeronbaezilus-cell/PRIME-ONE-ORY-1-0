@@ -22,6 +22,19 @@ export async function downloadGitHubAppZip(): Promise<void> {
   triggerBlobDownload(blob, 'Prime-One-GitHub-App.zip');
 }
 
+export async function downloadAndroidGitHubAppZip(): Promise<void> {
+  const response = await fetch('/api/export/android-github-zip');
+  if (!response.ok) {
+    const errPayload = await response
+      .json()
+      .catch(() => ({ error: `HTTP ${response.status}` }));
+    throw new Error(errPayload.error || `Failed to export Android GitHub ZIP (${response.status})`);
+  }
+
+  const blob = await response.blob();
+  triggerBlobDownload(blob, 'Prime-One-Android-GitHub.zip');
+}
+
 export async function downloadStandaloneHtml(): Promise<void> {
   const response = await fetch('/api/export/html');
   if (!response.ok) {

@@ -33,6 +33,7 @@ import {
   Users,
   Tag,
   Disc3,
+  Bell,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -86,6 +87,7 @@ import {
   PrimeOneCloudBackup,
 } from './services/googleWorkspace';
 import {
+  requestPersistentAudioStorage,
   updateBackgroundMediaNotification,
   clearMediaNotification,
 } from './services/permissionsService';
@@ -111,6 +113,7 @@ import { CloudDriveModal } from './components/CloudDriveModal';
 import { SettingsModal } from './components/SettingsModal';
 import { HelpInfoModal } from './components/HelpInfoModal';
 import { LockScreenOverlay } from './components/LockScreenOverlay';
+import { MediaNotificationCard } from './components/MediaNotificationCard';
 import { ConfirmActionModal, ConfirmActionConfig } from './components/ConfirmActionModal';
 import { TrackListItem } from './components/TrackListItem';
 import { FoldersView } from './components/FoldersView';
@@ -199,6 +202,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isLockScreenOpen, setIsLockScreenOpen] = useState(false);
+  const [showNotificationShade, setShowNotificationShade] = useState(false);
   const [isGeminiStudioOpen, setIsGeminiStudioOpen] = useState(false);
   const [confirmConfig, setConfirmConfig] = useState<ConfirmActionConfig | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -207,6 +211,11 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; kind?: 'info' | 'error' } | null>(null);
   const [isScanningPhone, setIsScanningPhone] = useState(false);
   const [scanStatusMsg, setScanStatusMsg] = useState('');
+  const currentTrackRef = useRef<Track | null>(null);
+  currentTrackRef.current = currentTrack;
+  const playerSettingsRef = useRef<PrimeOneSettings>(DEFAULT_PRIME_ONE_SETTINGS);
+  const autoScanInFlightRef = useRef(false);
+  const lastAutoScanAtRef = useRef(0);
 
   // Preferences & Config
   const [eqSettings, setEqSettings] = useState<EqualizerSettings>(DEFAULT_EQ);
@@ -215,6 +224,7 @@ export default function App() {
   const [customThemes, setCustomThemes] = useState<CustomThemeRecord[]>([]);
   const [playerSettings, setPlayerSettings] =
     useState<PrimeOneSettings>(DEFAULT_PRIME_ONE_SETTINGS);
+  playerSettingsRef.current = playerSettings;
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>({
     active: false,
     targetTimestamp: null,
@@ -421,6 +431,25 @@ export default function App() {
             },
           }).catch(() => {});
         }
+
+        // Silent automatic scan if file/folder permissions were previously granted
+        runSavedFoldersScan(storedLocal, {
+          autoExtractArt: storedPlayerSettings.autoExtractArt,
+          silentOnly: true,
+          onTrackAdded: (tr) => {
+            setLocalTracks((prev) =>
+              prev.some((t) => t.id === tr.id) ? prev : [tr, ...prev]
+            );
+            setQueueIds((prev) =>
+              prev.includes(tr.id) ? prev : [tr.id, ...prev]
+            );
+          },
+          onTrackUpdated: (repaired) => {
+            setLocalTracks((prev) =>
+              prev.map((t) => (t.id === repaired.id ? repaired : t))
+            );
+          },
+        }).catch(() => {});
       } catch (err) {
         console.warn('Initial storage load note:', err);
       }
@@ -548,12 +577,20 @@ export default function App() {
     return () => clearInterval(interval);
   }, [isPlaying]);
 
-  // Update background notification when track or playing state changes
+  // Update background notification when track, favorite, or playing state changes
   useEffect(() => {
     if (playerSettings.enableNotifications && currentTrack) {
       updateBackgroundMediaNotification(currentTrack, isPlaying, true);
     }
-  }, [currentTrack?.id, currentTrack?.title, currentTrack?.coverUrl, isPlaying, playerSettings.enableNotifications]);
+  }, [
+    currentTrack?.id,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.coverUrl,
+    currentTrack?.isFavorite,
+    isPlaying,
+    playerSettings.enableNotifications,
+  ]);
 
   // Keep Screen Awake when configured globally
   useEffect(() => {
@@ -703,12 +740,27 @@ export default function App() {
     }
   }, [currentTrack, tracks, isPlaying, handleSelectTrack]);
 
+  const handleCloseAppSession = useCallback(() => {
+    triggerHaptic(20);
+    audioEngine.pause();
+    setIsPlaying(false);
+    clearMediaNotification();
+    setOverflowMenuOpen(false);
+    setShowNotificationShade(false);
+    setIsFullPlayerOpen(false);
+    setIsLockScreenOpen(false);
+    showToast('Prime One playback paused & media notification cleared.');
+  }, [showToast]);
+
+  const handleToggleFavoriteRef = useRef<(trackId: string) => void>(() => {});
+
   // Register AudioEngine callbacks + Headset disconnect + Service Worker Media Actions
   useEffect(() => {
     audioEngine.setCallbacks({
       onEnded: handleTrackEnded,
       onPrev: handlePrevTrack,
       onNext: handleNextTrack,
+      onStop: handleCloseAppSession,
       onPlayState: (playing) => setIsPlaying(playing),
       onHeadsetDisconnect: () => {
         if (playerSettings.headsetAutoPause && audioEngine.isPlaying()) {
@@ -718,7 +770,7 @@ export default function App() {
         }
       },
     });
-  }, [handleTrackEnded, handlePrevTrack, handleNextTrack, playerSettings.headsetAutoPause, showToast]);
+  }, [handleTrackEnded, handlePrevTrack, handleNextTrack, handleCloseAppSession, playerSettings.headsetAutoPause, showToast]);
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -728,11 +780,18 @@ export default function App() {
         if (action === 'play_pause') handleTogglePlay();
         else if (action === 'next') handleNextTrack();
         else if (action === 'prev') handlePrevTrack();
+        else if (action === 'favorite') {
+          if (currentTrackRef.current) {
+            handleToggleFavoriteRef.current(currentTrackRef.current.id);
+          }
+        } else if (action === 'close') {
+          handleCloseAppSession();
+        }
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
-  }, [handleTogglePlay, handleNextTrack, handlePrevTrack]);
+  }, [handleTogglePlay, handleNextTrack, handlePrevTrack, handleCloseAppSession]);
 
   // Preference Updaters (Local + Firestore Sync)
   const pushPrefsToCloud = useCallback(
@@ -807,6 +866,7 @@ export default function App() {
     },
     [user]
   );
+  handleToggleFavoriteRef.current = handleToggleFavorite;
 
   const handleSaveEditedTags = async (updatedTrack: Track, applyCoverToAlbum: boolean) => {
     const newOv: TrackOverrideRecord = {
@@ -892,33 +952,84 @@ export default function App() {
     [user]
   );
 
+  const handleLiveTrackDiscovered = useCallback(
+    (track: Track) => {
+      setLocalTracks((prev) =>
+        prev.some((t) => t.id === track.id) ? prev : [track, ...prev]
+      );
+      setQueueIds((prev) =>
+        prev.includes(track.id) ? prev : [track.id, ...prev]
+      );
+      if (user) {
+        syncTrackToCloud(user.uid, track).catch(() => {});
+      }
+    },
+    [user]
+  );
+
+  // Silent background scan whenever app returns to foreground if file permissions are already granted
+  useEffect(() => {
+    const runSilentAutoScan = () => {
+      if (autoScanInFlightRef.current || isScanningPhone) return;
+      const now = Date.now();
+      if (now - lastAutoScanAtRef.current < 10000) return;
+      lastAutoScanAtRef.current = now;
+      autoScanInFlightRef.current = true;
+      runSavedFoldersScan(tracksRef.current, {
+        autoExtractArt: playerSettingsRef.current.autoExtractArt,
+        silentOnly: true,
+        onTrackAdded: handleLiveTrackDiscovered,
+        onTrackUpdated: (tr) => handleTracksUpdated([tr]),
+      })
+        .catch(() => {})
+        .finally(() => {
+          autoScanInFlightRef.current = false;
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') runSilentAutoScan();
+    };
+    window.addEventListener('focus', runSilentAutoScan);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', runSilentAutoScan);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isScanningPhone, handleLiveTrackDiscovered, handleTracksUpdated]);
+
   const handleQuickScanPhone = useCallback(async () => {
     if (isScanningPhone) return;
     triggerHaptic(18);
+    requestPersistentAudioStorage().catch(() => {});
 
     const linked = await getLinkedScanDirectories();
     if (linked.length > 0) {
       setIsScanningPhone(true);
-      setScanStatusMsg('Scanning saved phone folders...');
+      setScanStatusMsg('Scanning saved internal folders...');
+      let firstAdded: Track | null = null;
       try {
         const res = await runSavedFoldersScan(tracksRef.current, {
           autoExtractArt: playerSettings.autoExtractArt,
           onProgress: setScanStatusMsg,
+          onFolderDiscovered: (folder) => setScanStatusMsg(`Found folder: ${folder}`),
+          onTrackAdded: (tr) => {
+            handleLiveTrackDiscovered(tr);
+            if (!firstAdded) {
+              firstAdded = tr;
+              if (!currentTrackRef.current) handleSelectTrack(tr);
+            }
+          },
+          onTrackUpdated: (tr) => handleTracksUpdated([tr]),
         });
-        if (res.updated.length > 0) handleTracksUpdated(res.updated);
         if (res.added.length > 0) {
-          setLocalTracks((prev) => [...res.added, ...prev]);
-          setQueueIds((prev) => [...res.added.map((t) => t.id), ...prev]);
-          if (user) {
-            res.added.forEach((tr) => syncTrackToCloud(user.uid, tr).catch(() => {}));
-          }
           showToast(
             `Scanned phone: added ${res.added.length} new song(s)${
-              res.updated.length ? ` & restored ${res.updated.length} covers` : ''
+              res.updated.length ? ` & updated ${res.updated.length}` : ''
             }!`
           );
         } else if (res.updated.length > 0) {
-          showToast(`Restored original embedded artwork on ${res.updated.length} song(s)!`);
+          showToast(`Synced folders & artwork on ${res.updated.length} song(s)!`);
         } else if (res.skippedCount > 0) {
           showToast(`Phone scan complete — all ${res.skippedCount} songs are up to date.`);
         } else {
@@ -941,31 +1052,36 @@ export default function App() {
           return;
         }
         setIsScanningPhone(true);
-        setScanStatusMsg(`Scanning "${rec.name}"...`);
-        const candidates = await collectAudioFilesFromDirectoryHandle(rec.handle);
+        setScanStatusMsg(`Scanning "${rec.name}" & internal subfolders...`);
+        const candidates = await collectAudioFilesFromDirectoryHandle(
+          rec.handle,
+          undefined,
+          12,
+          (folder) => setScanStatusMsg(`Found folder: ${folder}`)
+        );
         if (candidates.length === 0) {
-          showToast(`No audio files found inside "${rec.name}". Try selecting Music or Downloads.`, 'error');
+          showToast(`No audio files found inside "${rec.name}". Try selecting Internal Storage, Music, or Download.`, 'error');
           setIsScanningPhone(false);
           setScanStatusMsg('');
           return;
         }
+        let firstAdded: Track | null = null;
         const res = await processScannedAudioFiles(candidates, tracksRef.current, {
           autoExtractArt: playerSettings.autoExtractArt,
           onProgress: (done, total, name) => setScanStatusMsg(`Scanning (${done}/${total}): ${name}`),
+          onTrackAdded: (tr) => {
+            handleLiveTrackDiscovered(tr);
+            if (!firstAdded) {
+              firstAdded = tr;
+              if (!currentTrackRef.current) handleSelectTrack(tr);
+            }
+          },
+          onTrackUpdated: (tr) => handleTracksUpdated([tr]),
         });
-        if (res.updated.length > 0) handleTracksUpdated(res.updated);
         if (res.added.length > 0) {
-          setLocalTracks((prev) => [...res.added, ...prev]);
-          setQueueIds((prev) => [...res.added.map((t) => t.id), ...prev]);
-          if (user) {
-            res.added.forEach((tr) => syncTrackToCloud(user.uid, tr).catch(() => {}));
-          }
-          if (!currentTrack) {
-            handleSelectTrack(res.added[0]);
-          }
-          showToast(`Scanned "${rec.name}": added ${res.added.length} song(s)!`);
+          showToast(`Scanned "${rec.name}": added ${res.added.length} song(s) & internal folders!`);
         } else if (res.updated.length > 0) {
-          showToast(`Restored original artwork on ${res.updated.length} song(s)!`);
+          showToast(`Synced folders & original artwork on ${res.updated.length} song(s)!`);
         } else {
           showToast(`All ${res.skippedCount} song(s) in "${rec.name}" already in library.`);
         }
@@ -987,9 +1103,8 @@ export default function App() {
     isScanningPhone,
     playerSettings.autoExtractArt,
     handleTracksUpdated,
-    user,
+    handleLiveTrackDiscovered,
     showToast,
-    currentTrack,
     handleSelectTrack,
   ]);
 
@@ -1204,17 +1319,6 @@ export default function App() {
       setOverrides(nextOv);
     }
     showToast('Backup restored onto Prime One!');
-  };
-
-  const handleCloseAppSession = () => {
-    triggerHaptic(20);
-    audioEngine.pause();
-    setIsPlaying(false);
-    clearMediaNotification();
-    setOverflowMenuOpen(false);
-    setIsFullPlayerOpen(false);
-    setIsLockScreenOpen(false);
-    showToast('Prime One playback paused & background session cleared.');
   };
 
   // Unique Genres & Filtered Songs View
@@ -1442,12 +1546,39 @@ export default function App() {
             </div>
           </div>
 
-          <div className="relative flex items-center">
+          <div className="relative flex items-center gap-2">
             <button
               type="button"
               onClick={() => {
                 triggerHaptic(12);
                 setOverflowMenuOpen(false);
+                setSettingsMenuOpen(false);
+                setShowNotificationShade((p) => !p);
+              }}
+              style={{
+                borderColor: showNotificationShade ? effectiveAccentHex : undefined,
+              }}
+              className={`prime-icon-btn relative w-10 h-10 rounded-xl border transition flex items-center justify-center active:scale-95 ${
+                showNotificationShade
+                  ? 'glass-panel-active text-cyan-200'
+                  : 'glass-btn text-slate-200 hover:text-white'
+              }`}
+              title="Media Notification Tools"
+              aria-label="Media Notification Tools"
+              aria-expanded={showNotificationShade}
+            >
+              <Bell className="w-4 h-4" />
+              {currentTrack && isPlaying && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(12);
+                setOverflowMenuOpen(false);
+                setShowNotificationShade(false);
                 setSettingsMenuOpen((p) => !p);
               }}
               style={{
@@ -1829,6 +1960,30 @@ export default function App() {
         </nav>
       </header>
 
+      {/* Collapsible Android-Style Media Notification Tools Shade */}
+      {showNotificationShade && (
+        <div className="w-full max-w-[1920px] mx-auto px-3.5 sm:px-6 lg:px-10 pt-2.5 z-20">
+          <div className="max-w-md mx-auto">
+            <MediaNotificationCard
+              track={currentTrack}
+              isPlaying={isPlaying}
+              onTogglePlay={handleTogglePlay}
+              onPrev={handlePrevTrack}
+              onNext={handleNextTrack}
+              onToggleFavorite={handleToggleFavorite}
+              onDismiss={() => {
+                setShowNotificationShade(false);
+                handleCloseAppSession();
+              }}
+              onOpenPlayer={() => {
+                setShowNotificationShade(false);
+                setIsFullPlayerOpen(true);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Non-blocking Live Scan Progress & Toast Banners */}
       {isScanningPhone && scanStatusMsg && (
         <div className="w-full max-w-[1920px] mx-auto px-4 lg:px-10 pt-2 z-20">
@@ -1914,6 +2069,9 @@ export default function App() {
             playlists={playlists}
             canUploadToDrive={Boolean(accessToken)}
             sortOption={sortOption}
+            isScanningPhone={isScanningPhone}
+            scanStatusMsg={scanStatusMsg}
+            onGrantAndAutoScan={handleQuickScanPhone}
             onOpenSort={openSortModal}
             onOpenSettings={openSettingsModal}
             onOpenImporter={openImporterModal}
@@ -2275,6 +2433,7 @@ export default function App() {
         onClose={() => setIsImporterOpen(false)}
         onTracksImported={handleTracksImported}
         onTracksUpdated={handleTracksUpdated}
+        onLiveTrackDiscovered={handleLiveTrackDiscovered}
         existingTracks={tracks}
         existingCount={localTracks.length}
         autoExtractArt={playerSettings.autoExtractArt}
@@ -2352,10 +2511,16 @@ export default function App() {
         onOpenThemesModal={() => setIsLandscapeModalOpen(true)}
         onOpenEQModal={() => setIsEQOpen(true)}
         onOpenImporterModal={() => setIsImporterOpen(true)}
+        onGrantAndAutoScan={handleQuickScanPhone}
         onOpenCloudDriveModal={() => setIsCloudModalOpen(true)}
         onOpenLockScreen={() => setIsLockScreenOpen(true)}
         currentTrack={currentTrack}
         isPlaying={isPlaying}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrevTrack}
+        onNext={handleNextTrack}
+        onToggleFavorite={handleToggleFavorite}
+        onDismissNotification={handleCloseAppSession}
         user={user}
         accessToken={accessToken}
         needsWorkspaceReauth={needsWorkspaceReauth}
@@ -2386,6 +2551,8 @@ export default function App() {
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrevTrack}
         onNext={handleNextTrack}
+        onToggleFavorite={handleToggleFavorite}
+        onDismissNotification={handleCloseAppSession}
       />
 
       <ConfirmActionModal

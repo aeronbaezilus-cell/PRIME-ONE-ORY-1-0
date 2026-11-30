@@ -40,15 +40,24 @@ function removeStaleCapSplashImages() {
 }
 
 async function generateAndroidIconsFromPublicAssets() {
-  const iconPng = path.join(projectRoot, 'public', 'pwa-512x512.png');
+  const androidIconPng = path.join(projectRoot, 'public', 'android-app-icon.png');
+  const legacyIconPng = path.join(projectRoot, 'public', 'pwa-512x512.png');
   const iconSvg = path.join(projectRoot, 'public', 'icon.svg');
-  const iconSrc = fs.existsSync(iconPng) ? iconPng : iconSvg;
-  const coverSrc = fs.existsSync(path.join(projectRoot, 'public', 'app-cover.png'))
-    ? path.join(projectRoot, 'public', 'app-cover.png')
+  const iconSrc = fs.existsSync(androidIconPng)
+    ? androidIconPng
+    : fs.existsSync(legacyIconPng)
+    ? legacyIconPng
+    : iconSvg;
+  const androidCoverPng = path.join(projectRoot, 'public', 'android-app-cover.png');
+  const legacyCoverPng = path.join(projectRoot, 'public', 'app-cover.png');
+  const coverSrc = fs.existsSync(androidCoverPng)
+    ? androidCoverPng
+    : fs.existsSync(legacyCoverPng)
+    ? legacyCoverPng
     : iconSrc;
 
   if (!fs.existsSync(iconSrc)) {
-    console.warn('Skipping Android icon generation: public/icon.svg not found.');
+    console.warn('Skipping Android icon generation: public/android-app-icon.png not found.');
     return;
   }
 
@@ -139,7 +148,7 @@ async function generateAndroidIconsFromPublicAssets() {
     fs.mkdirSync(drawableDir, { recursive: true });
     removeStaleCapSplashImages();
     await sharpLib(coverSrc)
-      .resize(1080, 1920, { fit: 'contain', background: '#090d16' })
+      .resize(1080, 1920, { fit: 'contain', background: '#000000' })
       .jpeg({ quality: 92 })
       .toFile(path.join(drawableDir, 'splash.jpg'));
   } else {
@@ -167,13 +176,13 @@ if (fs.existsSync(path.join(customResDir, 'mipmap-xxxhdpi', 'ic_launcher.png')))
   await generateAndroidIconsFromPublicAssets();
 }
 
-// 2. Ensure adaptive icon background & XMLs match Prime One deep obsidian (#090d16)
+// 2. Ensure adaptive icon background & XMLs match Prime One Android pure black cover (#000000)
 const valuesDir = path.join(androidResDir, 'values');
 fs.mkdirSync(valuesDir, { recursive: true });
 const bgValuesPath = path.join(valuesDir, 'ic_launcher_background.xml');
 fs.writeFileSync(
   bgValuesPath,
-  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#090d16</color>\n</resources>\n`,
+  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#000000</color>\n</resources>\n`,
   'utf8'
 );
 
@@ -189,6 +198,7 @@ let manifest = fs.readFileSync(manifestPath, 'utf8');
 const requiredPermissions = [
   `<uses-permission android:name="android.permission.INTERNET" />`,
   `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`,
+  `<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />`,
   `<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />`,
   `<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />`,
   `<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />`,

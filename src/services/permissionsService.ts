@@ -85,8 +85,11 @@ export async function updateBackgroundMediaNotification(
   if (Notification.permission !== 'granted') return;
 
   const title = isPlaying ? `▶ ${track.title}` : `❚❚ ${track.title}`;
-  const body = `${track.artist}${track.album ? ` — ${track.album}` : ''} • Prime One`;
-  const icon = track.coverUrl && !track.coverUrl.startsWith('blob:') ? track.coverUrl : './windows-app-icon.png';
+  const artistText = track.artist || '<unknown>';
+  const body = `${artistText}${track.album ? ` — ${track.album}` : ''} • Prime One`;
+  const fallbackIcon = './android-app-icon.png';
+  const icon =
+    track.coverUrl && !track.coverUrl.startsWith('blob:') ? track.coverUrl : fallbackIcon;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -95,15 +98,17 @@ export async function updateBackgroundMediaNotification(
         await reg.showNotification(title, {
           body,
           icon,
-          badge: './windows-app-icon.png',
+          badge: fallbackIcon,
           tag: 'prime-one-now-playing',
           silent: true,
           requireInteraction: isPlaying,
           data: { trackId: track.id, isPlaying },
           actions: [
+            { action: 'favorite', title: track.isFavorite ? '♥' : '♡' },
             { action: 'prev', title: '⏮ Prev' },
             { action: 'play_pause', title: isPlaying ? '❚❚ Pause' : '▶ Play' },
             { action: 'next', title: '⏭ Next' },
+            { action: 'close', title: '✕' },
           ],
         } as NotificationOptions & { actions?: Array<{ action: string; title: string }> });
         return;

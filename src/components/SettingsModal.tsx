@@ -48,18 +48,19 @@ import {
   updateBackgroundMediaNotification,
 } from '../services/permissionsService';
 import {
+  downloadAndroidGitHubAppZip,
   downloadGitHubAppZip,
   downloadLinkedHtml,
   downloadStandaloneHtml,
   downloadWindowsWorkflowYaml,
   downloadWorkflowYaml,
   fetchWindowsWorkflowYaml,
-  fetchWorkflowYaml,
 } from '../services/githubExport';
 import { triggerHaptic } from '../services/audioEngine';
 import { GoogleAccountBanner } from './GoogleSignInButton';
 import { PredictiveBackContainer, PredictiveBackHandle } from './PredictiveBackContainer';
 import { FastScroller } from './FastScroller';
+import { MediaNotificationCard } from './MediaNotificationCard';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -71,10 +72,16 @@ interface SettingsModalProps {
   onOpenThemesModal: () => void;
   onOpenEQModal: () => void;
   onOpenImporterModal: () => void;
+  onGrantAndAutoScan?: () => void;
   onOpenCloudDriveModal: () => void;
   onOpenLockScreen: () => void;
   currentTrack: Track | null;
   isPlaying: boolean;
+  onTogglePlay?: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onToggleFavorite?: (trackId: string) => void;
+  onDismissNotification?: () => void;
   user: User | null;
   accessToken: string | null;
   needsWorkspaceReauth: boolean;
@@ -99,7 +106,8 @@ type CategoryId =
   | 'advanced'
   | 'backup';
 
-const ANDROID_MANIFEST_SNIPPET = `<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+const ANDROID_MANIFEST_SNIPPET = `<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -119,10 +127,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenThemesModal,
   onOpenEQModal,
   onOpenImporterModal,
+  onGrantAndAutoScan,
   onOpenCloudDriveModal,
   onOpenLockScreen,
   currentTrack,
   isPlaying,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onToggleFavorite,
+  onDismissNotification,
   user,
   accessToken,
   needsWorkspaceReauth,
@@ -147,6 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedManifest, setCopiedManifest] = useState(false);
   const [copiedWorkflow, setCopiedWorkflow] = useState(false);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isExportingAndroidZip, setIsExportingAndroidZip] = useState(false);
   const [isExportingHtml, setIsExportingHtml] = useState(false);
   const [isExportingLinkedHtml, setIsExportingLinkedHtml] = useState(false);
   const importBackupRef = useRef<HTMLInputElement | null>(null);
@@ -246,13 +261,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFeedback(null);
     try {
       await downloadGitHubAppZip();
-      setFeedback('Downloaded clean Prime-One-GitHub-App.zip (no uploaded images) — upload to GitHub to build Windows 11 .exe or Android APK.');
+      setFeedback('Downloaded clean Prime-One-GitHub-App.zip (no uploaded images) — upload to GitHub to build Windows 11 .exe.');
     } catch (err) {
       setFeedback(
         err instanceof Error ? err.message : 'Unable to generate GitHub repository ZIP.'
       );
     } finally {
       setIsExportingZip(false);
+    }
+  };
+
+  const handleExportAndroidGitHubZip = async () => {
+    triggerHaptic(15);
+    if (isExportingAndroidZip) return;
+    setIsExportingAndroidZip(true);
+    setFeedback(null);
+    try {
+      await downloadAndroidGitHubAppZip();
+      setFeedback('Downloaded Prime-One-Android-GitHub.zip with your samurai Android icon cover & MANAGE_EXTERNAL_STORAGE manifest.');
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : 'Unable to generate Android GitHub repository ZIP.'
+      );
+    } finally {
+      setIsExportingAndroidZip(false);
     }
   };
 
@@ -518,6 +550,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {selectedCategory === 'library' && (
               <div className="space-y-3">
+                {onGrantAndAutoScan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onGrantAndAutoScan();
+                    }}
+                    className="w-full p-4 rounded-2xl bg-gradient-to-r from-cyan-500/20 to-blue-600/20 border border-cyan-400/40 flex items-center justify-between text-left"
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-white">Grant All-Files Access &amp; Auto-Scan</div>
+                      <div className="text-xs text-slate-300">
+                        Immediately loads songs &amp; internal folders into Prime One upon permission
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-cyan-300" />
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -527,8 +578,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-full p-4 rounded-2xl bg-white/5 border border-white/15 flex items-center justify-between text-left"
                 >
                   <div>
-                    <div className="text-sm font-bold text-white">Scan Device Folders & Audio Files</div>
-                    <div className="text-xs text-slate-400">Import MP3, FLAC, WAV, M4A & preserve folders</div>
+                    <div className="text-sm font-bold text-white">Manage Linked Folders &amp; Import Audio</div>
+                    <div className="text-xs text-slate-400">Import MP3, FLAC, WAV, M4A &amp; preserve internal folders</div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-slate-400" />
                 </button>
@@ -561,6 +612,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {selectedCategory === 'notifications' && (
               <div className="space-y-3">
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 px-1">
+                    Live Media Notification Tools (Interactive)
+                  </div>
+                  <MediaNotificationCard
+                    track={currentTrack}
+                    isPlaying={isPlaying}
+                    onTogglePlay={() => onTogglePlay?.()}
+                    onPrev={() => onPrev?.()}
+                    onNext={() => onNext?.()}
+                    onToggleFavorite={(id) => onToggleFavorite?.(id)}
+                    onDismiss={() => onDismissNotification?.()}
+                    compact
+                  />
+                </div>
+
                 <div className="p-4 rounded-2xl bg-white/5 border border-white/15 space-y-3">
                   <div className="flex items-center justify-between">
                     <div>
@@ -602,7 +669,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="px-3.5 py-2 rounded-xl bg-white/10 text-white text-xs font-semibold flex items-center gap-1.5"
                     >
                       <Play className="w-3.5 h-3.5" />
-                      <span>Test Now-Playing Notification</span>
+                      <span>Push System Notification</span>
                     </button>
                   </div>
                 </div>
@@ -616,7 +683,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <SettingToggleRow
                   label="Sticky Player Controls"
-                  description="Show Previous / Play-Pause / Next buttons inside Android shade"
+                  description="Show Favorite / Prev / Play-Pause / Next / Close & Seekbar inside Android shade"
                   checked={settings.stickyNotification}
                   onToggle={() => toggleSetting('stickyNotification')}
                 />
@@ -815,7 +882,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         alt="Windows App Icon Cover"
                         className="w-6 h-6 rounded-lg object-cover border border-cyan-400/50 shadow-sm flex-shrink-0"
                       />
-                      <span>GitHub Windows 11 App &amp; HTML Export</span>
+                      <img
+                        src="./android-app-icon.png"
+                        alt="Android App Icon Cover"
+                        className="w-6 h-6 rounded-lg object-cover border border-emerald-400/50 shadow-sm flex-shrink-0"
+                      />
+                      <span>GitHub Windows 11 &amp; Android APK Export</span>
                     </div>
                     <button
                       type="button"
@@ -831,25 +903,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Contains strictly what is needed to create and build the Windows 11 app on GitHub (source, <code className="text-cyan-300">electron/</code>, Windows icon cover, and <code className="text-cyan-300">.github/workflows/build-windows-app.yml</code>). Unzip, enable hidden <code className="text-cyan-300">.github</code> files, upload to GitHub, and run <strong className="text-white">Actions → Build Prime One Windows 11 App</strong> for your 1080p <code className="text-cyan-300">.exe</code>.
+                    Download clean GitHub repositories tailored for <strong className="text-white">Windows 11 (.exe)</strong> or <strong className="text-white">Android APK</strong> (bundled with your Android icon cover and <code className="text-cyan-300">MANAGE_EXTERNAL_STORAGE</code>).
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleExportGitHubZip}
-                    disabled={isExportingZip}
-                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-violet-500 to-cyan-500 hover:brightness-110 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-60 min-h-[44px]"
-                  >
-                    {isExportingZip ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <FolderArchive className="w-4 h-4" />
-                    )}
-                    <span>
-                      {isExportingZip
-                        ? 'Packaging Clean GitHub ZIP...'
-                        : 'Download Clean GitHub Repo (.zip)'}
-                    </span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportGitHubZip}
+                      disabled={isExportingZip}
+                      className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-violet-500 to-cyan-500 hover:brightness-110 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-60 min-h-[44px]"
+                    >
+                      {isExportingZip ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <FolderArchive className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isExportingZip
+                          ? 'Packaging Win11 ZIP...'
+                          : 'Windows 11 Repo (.zip)'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleExportAndroidGitHubZip}
+                      disabled={isExportingAndroidZip}
+                      className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-60 min-h-[44px]"
+                    >
+                      {isExportingAndroidZip ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Smartphone className="w-4 h-4" />
+                      )}
+                      <span>
+                        {isExportingAndroidZip
+                          ? 'Packaging Android ZIP...'
+                          : 'Android APK Repo (.zip)'}
+                      </span>
+                    </button>
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button

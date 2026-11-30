@@ -31,11 +31,14 @@ import {
   healLocalLibraryArtAndTags,
 } from '../services/phoneScanner';
 
+import { requestPersistentAudioStorage } from '../services/permissionsService';
+
 interface FileImporterProps {
   isOpen: boolean;
   onClose: () => void;
   onTracksImported: (tracks: Track[]) => void;
   onTracksUpdated?: (tracks: Track[]) => void;
+  onLiveTrackDiscovered?: (track: Track) => void;
   existingTracks: Track[];
   existingCount: number;
   autoExtractArt?: boolean;
@@ -46,6 +49,7 @@ export const FileImporter: React.FC<FileImporterProps> = ({
   onClose,
   onTracksImported,
   onTracksUpdated,
+  onLiveTrackDiscovered,
   existingTracks,
   existingCount,
   autoExtractArt = true,
@@ -74,6 +78,7 @@ export const FileImporter: React.FC<FileImporterProps> = ({
     triggerHaptic(20);
     setIsProcessing(true);
     setStatusNote(null);
+    requestPersistentAudioStorage().catch(() => {});
 
     const candidates: { file: File }[] = [];
     for (let i = 0; i < files.length; i++) {
@@ -85,6 +90,11 @@ export const FileImporter: React.FC<FileImporterProps> = ({
       onProgress: (done, total, name) => {
         setProgressMsg(`Scanning (${done}/${total}): ${name}`);
       },
+      onTrackAdded: (tr) => {
+        setImportedList((prev) => [tr.title, ...prev.slice(0, 49)]);
+        onLiveTrackDiscovered?.(tr);
+      },
+      onTrackUpdated: (tr) => onTracksUpdated?.([tr]),
     });
 
     setIsProcessing(false);
@@ -99,12 +109,16 @@ export const FileImporter: React.FC<FileImporterProps> = ({
       return;
     }
 
-    if (res.updated.length > 0) {
+    if (res.updated.length > 0 && !onLiveTrackDiscovered) {
       onTracksUpdated?.(res.updated);
     }
     if (res.added.length > 0) {
       setImportedList(res.added.map((t) => t.title));
-      onTracksImported(res.added);
+      if (!onLiveTrackDiscovered) {
+        onTracksImported(res.added);
+      } else {
+        setStatusNote(`Auto-scanned ${res.added.length} song(s) & synced their phone folders.`);
+      }
     } else if (res.updated.length > 0) {
       setStatusNote(`Updated original embedded artwork & tags on ${res.updated.length} song(s)!`);
     }
@@ -126,34 +140,45 @@ export const FileImporter: React.FC<FileImporterProps> = ({
         return;
       }
 
+      requestPersistentAudioStorage().catch(() => {});
       setLinkedFolders(await getLinkedScanDirectories());
       setIsProcessing(true);
-      setProgressMsg(`Scanning "${rec.name}"...`);
+      setProgressMsg(`Permission granted — scanning "${rec.name}"...`);
 
-      const candidates = await collectAudioFilesFromDirectoryHandle(rec.handle);
+      const candidates = await collectAudioFilesFromDirectoryHandle(rec.handle, undefined, 12, (folderPath) => {
+        setProgressMsg(`Found folder: ${folderPath}...`);
+      });
       if (candidates.length === 0) {
         setIsProcessing(false);
         setProgressMsg('');
-        setStatusNote(`No audio files found inside "${rec.name}". Try selecting your Music or Download folder.`);
+        setStatusNote(`No audio files found inside "${rec.name}". Try selecting Internal Storage, Music, or Download.`);
         return;
       }
 
       const res = await processScannedAudioFiles(candidates, existingTracks, {
         autoExtractArt,
         onProgress: (done, total, name) => {
-          setProgressMsg(`Scanning (${done}/${total}): ${name}`);
+          setProgressMsg(`Auto-scanning (${done}/${total}): ${name}`);
         },
+        onTrackAdded: (tr) => {
+          setImportedList((prev) => [tr.title, ...prev.slice(0, 49)]);
+          onLiveTrackDiscovered?.(tr);
+        },
+        onTrackUpdated: (tr) => onTracksUpdated?.([tr]),
       });
 
       setIsProcessing(false);
       setProgressMsg('');
 
-      if (res.updated.length > 0) onTracksUpdated?.(res.updated);
       if (res.added.length > 0) {
         setImportedList(res.added.map((t) => t.title));
-        onTracksImported(res.added);
+        if (!onLiveTrackDiscovered) {
+          onTracksImported(res.added);
+        } else {
+          setStatusNote(`Auto-scanned "${rec.name}" — ${res.added.length} song(s) & folders ready!`);
+        }
       } else if (res.updated.length > 0) {
-        setStatusNote(`Restored original art & tags on ${res.updated.length} existing track(s).`);
+        setStatusNote(`Synced folders & restored art on ${res.updated.length} existing track(s).`);
       } else {
         setStatusNote(`Scanned "${rec.name}" — ${res.skippedCount} song(s) already up to date.`);
       }
@@ -179,14 +204,22 @@ export const FileImporter: React.FC<FileImporterProps> = ({
       const res = await runSavedFoldersScan(existingTracks, {
         autoExtractArt,
         onProgress: setProgressMsg,
+        onTrackAdded: (tr) => {
+          setImportedList((prev) => [tr.title, ...prev.slice(0, 49)]);
+          onLiveTrackDiscovered?.(tr);
+        },
+        onTrackUpdated: (tr) => onTracksUpdated?.([tr]),
       });
 
-      if (res.updated.length > 0) onTracksUpdated?.(res.updated);
       if (res.added.length > 0) {
         setImportedList(res.added.map((t) => t.title));
-        onTracksImported(res.added);
+        if (!onLiveTrackDiscovered) {
+          onTracksImported(res.added);
+        } else {
+          setStatusNote(`Auto-scanned ${res.added.length} new song(s)!`);
+        }
       } else if (res.updated.length > 0) {
-        setStatusNote(`Restored original artwork on ${res.updated.length} song(s).`);
+        setStatusNote(`Synced folders & artwork on ${res.updated.length} song(s).`);
       } else {
         setStatusNote(
           `Scanned ${res.folderNames.join(', ')} — all ${res.skippedCount} songs are up to date.`

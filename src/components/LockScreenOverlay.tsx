@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Play, Pause, SkipBack, SkipForward, Lock, ChevronUp } from 'lucide-react';
+import { Lock, ChevronUp } from 'lucide-react';
 import { Track } from '../types/music';
-import { audioEngine, triggerHaptic } from '../services/audioEngine';
-import { WaveformPreview } from './WaveformPreview';
+import { triggerHaptic } from '../services/audioEngine';
+import { MediaNotificationCard } from './MediaNotificationCard';
 
 interface LockScreenOverlayProps {
   isOpen: boolean;
@@ -12,6 +12,8 @@ interface LockScreenOverlayProps {
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onToggleFavorite?: (trackId: string) => void;
+  onDismissNotification?: () => void;
 }
 
 export const LockScreenOverlay: React.FC<LockScreenOverlayProps> = ({
@@ -22,17 +24,16 @@ export const LockScreenOverlay: React.FC<LockScreenOverlayProps> = ({
   onTogglePlay,
   onPrev,
   onNext,
+  onToggleFavorite,
+  onDismissNotification,
 }) => {
   const [now, setNow] = useState(new Date());
-  const [progress, setProgress] = useState(0);
 
   useEffect(() => {
     if (!isOpen) return;
     const t = setInterval(() => {
       setNow(new Date());
-      const dur = audioEngine.getDuration();
-      if (dur > 0) setProgress(audioEngine.getCurrentTime() / dur);
-    }, 500);
+    }, 1000);
     return () => clearInterval(t);
   }, [isOpen]);
 
@@ -42,11 +43,11 @@ export const LockScreenOverlay: React.FC<LockScreenOverlayProps> = ({
   const dateStr = now.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 
   return (
-    <div className="fixed inset-0 z-[65] bg-[#050811]/95 backdrop-blur-3xl text-white flex flex-col justify-between px-6 py-10 select-none pt-safe pb-safe">
-      {/* Blurred album art backdrop */}
+    <div className="fixed inset-0 z-[65] bg-[#04060c]/96 backdrop-blur-3xl text-white flex flex-col justify-between px-5 sm:px-8 py-10 select-none pt-safe pb-safe">
+      {/* Subtle HD artwork backdrop */}
       {track.coverUrl && (
         <div
-          className="absolute inset-0 -z-10 opacity-30 bg-cover bg-center blur-2xl scale-110"
+          className="absolute inset-0 -z-10 opacity-25 bg-cover bg-center blur-2xl scale-110"
           style={{ backgroundImage: `url(${track.coverUrl})` }}
         />
       )}
@@ -59,77 +60,22 @@ export const LockScreenOverlay: React.FC<LockScreenOverlayProps> = ({
         </div>
         <div className="text-5xl font-extrabold tracking-tight font-mono">{timeStr}</div>
         <div className="text-xs text-slate-300 mt-1">{dateStr}</div>
-      </div>
 
-      {/* Original Artwork & Controls */}
-      <div className="max-w-xs w-full mx-auto flex flex-col items-center">
-        <div className="w-60 h-60 rounded-3xl overflow-hidden shadow-2xl border border-white/20 mb-6">
-          <img
-            src={track.coverUrl || './icon.svg'}
-            alt={track.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
-        </div>
-
-        <h2 className="text-lg font-extrabold text-center truncate w-full">{track.title}</h2>
-        <p className="text-xs text-slate-300 truncate w-full text-center mt-0.5">
-          {track.artist} {track.album ? `• ${track.album}` : ''}
-        </p>
-
-        <div className="w-full mt-5">
-          <WaveformPreview
-            waveform={track.waveform}
-            seed={track.id + track.title}
-            progress={progress}
-            isCurrent={true}
+        {/* Android-Style Lock-Screen Media Notification Card */}
+        <div className="max-w-md w-full mx-auto mt-6 text-left">
+          <MediaNotificationCard
+            track={track}
             isPlaying={isPlaying}
-            barCount={40}
-            height={24}
-            onSeek={(ratio) => audioEngine.seek(ratio * (audioEngine.getDuration() || track.duration || 1))}
+            onTogglePlay={onTogglePlay}
+            onPrev={onPrev}
+            onNext={onNext}
+            onToggleFavorite={(id) => onToggleFavorite?.(id)}
+            onDismiss={() => {
+              onDismissNotification?.();
+              onUnlock();
+            }}
+            onOpenPlayer={onUnlock}
           />
-        </div>
-
-        <div className="flex items-center justify-center gap-6 mt-6">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(15);
-              onPrev();
-            }}
-            className="p-3 rounded-full bg-white/10 hover:bg-white/20 min-w-[48px] min-h-[48px] flex items-center justify-center"
-            aria-label="Previous track"
-          >
-            <SkipBack className="w-6 h-6 fill-current" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(20);
-              onTogglePlay();
-            }}
-            className="w-16 h-16 rounded-full bg-cyan-500 text-black flex items-center justify-center shadow-xl shadow-cyan-500/30 active:scale-95 transition"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isPlaying ? (
-              <Pause className="w-7 h-7 fill-current" />
-            ) : (
-              <Play className="w-7 h-7 fill-current ml-1" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic(15);
-              onNext();
-            }}
-            className="p-3 rounded-full bg-white/10 hover:bg-white/20 min-w-[48px] min-h-[48px] flex items-center justify-center"
-            aria-label="Next track"
-          >
-            <SkipForward className="w-6 h-6 fill-current" />
-          </button>
         </div>
       </div>
 
